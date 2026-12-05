@@ -279,7 +279,8 @@ async def test_cover_status_poll_after_move(hass: HomeAssistant) -> None:
     assert entity.current_cover_position == 100
     assert entity.is_opening is False
     assert device.update.await_count == 2
-    sleep.assert_awaited_with(5)
+    # Start delay first, then the poll interval.
+    assert [c.args[0] for c in sleep.await_args_list] == [3, 5, 5]
 
 
 async def test_cover_status_poll_after_move_disabled(hass: HomeAssistant) -> None:
@@ -309,4 +310,33 @@ async def test_cover_status_poll_restarts_on_new_command(hass: HomeAssistant) ->
         await asyncio.sleep(0)
         assert first.cancelled() or first.done()
         assert entity._settle_task is not first
+        entity._settle_task.cancel()
+
+
+async def test_cover_status_poll_waits_for_command(hass: HomeAssistant) -> None:
+    """Status is only requested after the move command has been sent.
+
+    Asked any sooner, the motor reports its pre-move state (stopped), which
+    would clear opening/closing and end the poll.
+    """
+    from unittest.mock import patch
+    import asyncio
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    command_sent = asyncio.Event()
+
+    async def slow_send(*_args, **_kwargs) -> None:
+        await command_sent.wait()
+
+    device._send_datapoints.side_effect = slow_send
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_close_cover()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        device.update.assert_not_awaited()
+
+        command_sent.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        device.update.assert_awaited()
         entity._settle_task.cancel()
