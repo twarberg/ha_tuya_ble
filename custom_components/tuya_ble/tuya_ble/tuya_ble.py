@@ -84,6 +84,12 @@ FD50_DEVICE_INFO_PRODUCT_IDS = frozenset(
 # TuyaOS FD50 lock with protocol-v4 framing that advertises its negotiated MTU.
 DEVICE_INFO_PAYLOAD_F4_PRODUCT_IDS = frozenset({"dappsdq4"})
 
+# These devices only act on commands and push datapoint reports on a
+# connection where the device status has been requested, so request it
+# right after pairing, before anything else is sent.
+# dy4dh1q0: A-OK AM24 venetian blind motor.
+STATUS_ON_CONNECT_PRODUCT_IDS = frozenset({"dy4dh1q0"})
+
 
 # Devices that use legacy key derivation even when the cloud returns a sec_key.
 # This is independent of the FD50 payload quirk: mknd4lci uses standard framing.
@@ -1066,6 +1072,16 @@ class TuyaBLEDevice:
 
                 break
 
+            if (
+                self.product_id in STATUS_ON_CONNECT_PRODUCT_IDS
+                and self._client
+                and self._client.is_connected
+                and self._is_paired
+            ):
+                # Still holding the connect lock, so the request goes out
+                # before any command that waits for this connection.
+                await self._request_status_on_connect()
+
         if self._stopped:
             return
         if self._client:
@@ -1087,6 +1103,20 @@ class TuyaBLEDevice:
         if not (self._client and self._client.is_connected and self._is_paired):
             self._schedule_reconnect(self._next_backoff())
             raise BleakNotFoundError()
+
+    async def _request_status_on_connect(self) -> None:
+        """Request the device status on a freshly paired connection."""
+        _LOGGER.debug("%s: Requesting status after connecting", self.address)
+        try:
+            await self._send_packet_while_connected(
+                TuyaBLECode.FUN_SENDER_DEVICE_STATUS, bytes(0), 0, True
+            )
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "%s: Status request after connecting failed",
+                self.address,
+                exc_info=True,
+            )
 
     async def _start_notify_with_retry(self) -> bool:
         """Subscribe to notifications; retry transient GATT errors (e.g. 133)."""
