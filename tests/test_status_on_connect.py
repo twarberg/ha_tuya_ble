@@ -70,3 +70,43 @@ async def test_no_status_request_for_other_products():
     sent = await _connect("prod123")
     assert TuyaBLECode.FUN_SENDER_PAIR in sent
     assert TuyaBLECode.FUN_SENDER_DEVICE_STATUS not in sent
+
+
+@pytest.mark.asyncio
+async def test_wait_until_quiet_waits_for_a_gap_in_packets():
+    """Waits while packets keep arriving, returns once they stop."""
+    import time
+
+    device = TuyaBLEDevice(
+        MagicMock(),
+        BLEDevice(name="Mock", address="00:11:22:33:44:55", details=None),
+    )
+    device._last_packet_at = time.monotonic()
+    start = time.monotonic()
+    await device._wait_until_quiet(0.1, 2.0)
+    assert 0.1 <= time.monotonic() - start < 1.0
+
+
+@pytest.mark.asyncio
+async def test_wait_until_quiet_gives_up_at_the_cap():
+    """Never waits longer than the cap, even if packets keep coming."""
+    import asyncio
+    import time
+
+    device = TuyaBLEDevice(
+        MagicMock(),
+        BLEDevice(name="Mock", address="00:11:22:33:44:55", details=None),
+    )
+
+    async def chatter() -> None:
+        while True:
+            device._last_packet_at = time.monotonic()
+            await asyncio.sleep(0.01)
+
+    task = asyncio.create_task(chatter())
+    await asyncio.sleep(0)  # let the first packet "arrive"
+    start = time.monotonic()
+    await device._wait_until_quiet(0.1, 0.3)
+    elapsed = time.monotonic() - start
+    task.cancel()
+    assert 0.3 <= elapsed < 0.6

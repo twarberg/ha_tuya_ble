@@ -89,6 +89,11 @@ DEVICE_INFO_PAYLOAD_F4_PRODUCT_IDS = frozenset({"dappsdq4"})
 # right after pairing, before anything else is sent.
 # dy4dh1q0: A-OK AM24 venetian blind motor.
 STATUS_ON_CONNECT_PRODUCT_IDS = frozenset({"dy4dh1q0"})
+# After that status request the device sends its datapoints one message at a
+# time. A command that arrives meanwhile is acknowledged but not carried out,
+# so wait until the device has been quiet this long (seconds), up to the cap.
+STATUS_ON_CONNECT_QUIET = 0.5
+STATUS_ON_CONNECT_QUIET_MAX = 3.0
 
 # Products whose DP 71 carries a secret (unlock check value): never log its value.
 SENSITIVE_DP71_PRODUCT_IDS = frozenset({"dappsdq4", "y2yaegze"})
@@ -381,6 +386,7 @@ class TuyaBLEDevice:
         self._reconnect_task: asyncio.Task | None = None
         self._last_connect_error: str | None = None
         self._last_connected_at: float | None = None
+        self._last_packet_at: float = 0.0
 
         # Connection policy: hold the link open, or connect on demand and
         # drop it again after idle_disconnect_delay seconds of inactivity.
@@ -1117,6 +1123,20 @@ class TuyaBLEDevice:
                 self.address,
                 exc_info=True,
             )
+            return
+        await self._wait_until_quiet(
+            STATUS_ON_CONNECT_QUIET, STATUS_ON_CONNECT_QUIET_MAX
+        )
+
+    async def _wait_until_quiet(self, quiet: float, maximum: float) -> None:
+        """Wait until no packet has arrived for `quiet` seconds (at most `maximum`)."""
+        deadline = time.monotonic() + maximum
+        while True:
+            now = time.monotonic()
+            if now - self._last_packet_at >= quiet or now >= deadline:
+                break
+            await asyncio.sleep(min(quiet, deadline - now))
+        _LOGGER.debug("%s: Device quiet, continuing", self.address)
 
     async def _start_notify_with_retry(self) -> bool:
         """Subscribe to notifications; retry transient GATT errors (e.g. 133)."""
@@ -1857,6 +1877,7 @@ class TuyaBLEDevice:
     def _notification_handler(self, _sender: int, data: bytearray) -> None:
         """Handle notification responses."""
         _LOGGER.debug("%s: Packet received: %s", self.address, data.hex())
+        self._last_packet_at = time.monotonic()
 
         pos: int = 0
         packet_num: int

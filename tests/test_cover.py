@@ -340,3 +340,121 @@ async def test_cover_status_poll_waits_for_command(hass: HomeAssistant) -> None:
             await asyncio.sleep(0)
         device.update.assert_awaited()
         entity._settle_task.cancel()
+
+
+async def test_cover_resends_command_the_motor_ignored(hass: HomeAssistant) -> None:
+    """If the motor reports stopped where it was, the command is sent once more."""
+    from unittest.mock import patch
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+
+    # Closed: device position 100 -> HA position 0
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 100)
+    entity._handle_coordinator_update()
+    assert entity.current_cover_position == 0
+
+    calls = 0
+
+    async def fake_update() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Command acknowledged but ignored: still stopped, still closed.
+            device.datapoints._update_from_device(
+                1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1
+            )
+        else:
+            # After the resend: fully open and stopped.
+            device.datapoints._update_from_device(
+                3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 0
+            )
+            device.datapoints._update_from_device(
+                1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1
+            )
+        entity._handle_coordinator_update()
+
+    device.update.side_effect = fake_update
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_open_cover()
+        await entity._settle_task
+
+    assert device._send_datapoints.await_count == 2
+    assert entity.current_cover_position == 100
+    assert entity.is_opening is False
+
+
+async def test_cover_does_not_resend_when_moving(hass: HomeAssistant) -> None:
+    """A motor that reports moving after the command is not sent it again."""
+    from unittest.mock import patch
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 100)
+    entity._handle_coordinator_update()
+
+    calls = 0
+
+    async def fake_update() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Moving: opening, part way.
+            device.datapoints._update_from_device(
+                1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 0
+            )
+            device.datapoints._update_from_device(
+                3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 60
+            )
+        else:
+            device.datapoints._update_from_device(
+                3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 0
+            )
+            device.datapoints._update_from_device(
+                1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1
+            )
+        entity._handle_coordinator_update()
+
+    device.update.side_effect = fake_update
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_open_cover()
+        await entity._settle_task
+
+    assert device._send_datapoints.await_count == 1
+    assert entity.current_cover_position == 100
+
+
+async def test_cover_stop_before_first_status_cancels_resend(
+    hass: HomeAssistant,
+) -> None:
+    """A stop pressed before the first status check means no resend of open."""
+    from unittest.mock import patch
+    import asyncio
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 100)
+    entity._handle_coordinator_update()
+
+    async def fake_update() -> None:
+        # Motor reports stopped where it was (as after a stop).
+        device.datapoints._update_from_device(1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1)
+        entity._handle_coordinator_update()
+
+    device.update.side_effect = fake_update
+    release = asyncio.Event()
+
+    async def held_sleep(_seconds: float) -> None:
+        await release.wait()
+
+    with patch("custom_components.tuya_ble.cover._settle_sleep", held_sleep):
+        await entity.async_open_cover()
+        open_poll = entity._settle_task
+        await asyncio.sleep(0)
+        await entity.async_stop_cover()
+        await asyncio.sleep(0)
+        assert open_poll.cancelled() or open_poll.done()
+        release.set()
+        await entity._settle_task
+        await hass.async_block_till_done()
+
+    sent = [c.args[0] for c in device._send_datapoints.await_args_list]
+    assert len(sent) == 2  # open, stop; no resend
+    assert device.datapoints[1].value == 1

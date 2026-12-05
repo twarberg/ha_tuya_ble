@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import IntEnum
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.cover import (
@@ -214,7 +215,12 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         self._mapping = mapping
         self._settle_task: asyncio.Task | None = None
 
-    def _start_settle_poll(self, command: asyncio.Task | None) -> None:
+    def _start_settle_poll(
+        self,
+        command: asyncio.Task | None,
+        resend: Callable[[], asyncio.Task | None] | None = None,
+        target: int | None = None,
+    ) -> None:
         """Make sure the cover's final state reaches Home Assistant.
 
         Some motors (e.g. the A-OK AM24, product dy4dh1q0) only push
@@ -231,6 +237,10 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         cover still reports opening/closing, for up to
         STATUS_POLL_AFTER_MOVE_WINDOW seconds. Only mappings that set
         status_poll_after_move get this.
+
+        If the first status shows the cover stopped where it was, short of
+        `target` (HA position), the motor ignored the command: `resend` sends
+        it once more.
         """
         if self._settle_task and not self._settle_task.done():
             self._settle_task.cancel()
@@ -239,7 +249,13 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         if interval <= 0:
             return
         self._settle_task = self._hass.async_create_background_task(
-            self._poll_until_settled(interval, command),
+            self._poll_until_settled(
+                interval,
+                command,
+                resend,
+                target,
+                self._attr_current_cover_position,
+            ),
             f"tuya_ble cover status poll {self._device.address}",
         )
 
@@ -260,20 +276,45 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
             )
 
     async def _poll_until_settled(
-        self, interval: int, command: asyncio.Task | None
+        self,
+        interval: int,
+        command: asyncio.Task | None,
+        resend: Callable[[], asyncio.Task | None] | None = None,
+        target: int | None = None,
+        before: int | None = None,
+    ) -> None:
+        await self._wait_for_command_then_start_delay(command)
+        attempts = 1 + max(1, STATUS_POLL_AFTER_MOVE_WINDOW // interval)
+        await self._request_status(1, attempts)
+        if (
+            resend is not None
+            and target is not None
+            and before is not None
+            and before != target
+            and not (self._attr_is_opening or self._attr_is_closing)
+            and self._attr_current_cover_position == before
+        ):
+            _LOGGER.debug(
+                "%s: cover did not start moving, sending the command again",
+                self._device.name,
+            )
+            await self._wait_for_command_then_start_delay(resend())
+            await self._request_status(1, attempts)
+        for attempt in range(2, attempts + 1):
+            await _settle_sleep(interval)
+            if not (self._attr_is_opening or self._attr_is_closing):
+                return
+            await self._request_status(attempt, attempts)
+
+    @staticmethod
+    async def _wait_for_command_then_start_delay(
+        command: asyncio.Task | None,
     ) -> None:
         if command is not None:
             # asyncio.wait, not await: cancelling the poll (a newer command)
             # must not cancel the command itself.
             await asyncio.wait({command})
         await _settle_sleep(STATUS_POLL_START_DELAY)
-        attempts = 1 + max(1, STATUS_POLL_AFTER_MOVE_WINDOW // interval)
-        await self._request_status(1, attempts)
-        for attempt in range(2, attempts + 1):
-            await _settle_sleep(interval)
-            if not (self._attr_is_opening or self._attr_is_closing):
-                return
-            await self._request_status(attempt, attempts)
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop a pending status poll."""
@@ -424,9 +465,16 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                     time_now=datetime.now(timezone.utc)
                 )
             )
+            target = {TuyaCoverState.OPEN: 100, TuyaCoverState.CLOSE: 0}.get(state)
+
+            def resend() -> asyncio.Task | None:
+                task = self._update_cover_state_without_validation(state)
+                self._update_ha_state_for_cover_state(state)
+                return task
+
             command = self._update_cover_state_without_validation(state)
             self._update_ha_state_for_cover_state(state)
-            self._start_settle_poll(command)
+            self._start_settle_poll(command, resend, target)
 
     def _update_cover_state_without_validation(
         self, state: TuyaCoverState
@@ -487,9 +535,11 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                 position,
             )
             if datapoint:
-                self._start_settle_poll(
-                    self._hass.async_create_task(datapoint.set_value(position))
-                )
+
+                def resend() -> asyncio.Task:
+                    return self._hass.async_create_task(datapoint.set_value(position))
+
+                self._start_settle_poll(resend(), resend, int(kwargs[ATTR_POSITION]))
 
 
 async def async_setup_entry(
