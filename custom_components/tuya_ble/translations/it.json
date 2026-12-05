@@ -840,7 +840,8 @@
                 "description": "Mantieni connessione: il collegamento BLE rimane sempre aperto (risposta più rapida, occupa uno slot di connessione attivo sull'adattatore/proxy, maggiore consumo della batteria sui dispositivi a batteria). Disattivato: connetti su richiesta e disconnetti dopo il ritardo di inattività (1–3 s di latenza per comando).",
                 "data": {
                     "keep_connection": "Mantieni aperta la connessione BLE",
-                    "idle_disconnect_delay": "Ritardo di disconnessione per inattività (secondi)"
+                    "idle_disconnect_delay": "Ritardo di disconnessione per inattività (secondi)",
+                    "cover_tilt": "Abilita il controllo dell'inclinazione (coperture con inclinazione)"
                 }
             }
         }

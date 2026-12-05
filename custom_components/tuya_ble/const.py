@@ -25,6 +25,9 @@ CONF_KEEP_CONNECTION: Final = "keep_connection"
 CONF_IDLE_DISCONNECT_DELAY: Final = "idle_disconnect_delay"
 DEFAULT_KEEP_CONNECTION: Final = True
 DEFAULT_IDLE_DISCONNECT_DELAY: Final = 30
+# Covers with a tilt datapoint: offer tilt control (off for blinds without it).
+CONF_COVER_TILT: Final = "cover_tilt"
+DEFAULT_COVER_TILT: Final = True
 CONF_CATEGORY: Final = "category"
 CONF_PRODUCT_ID: Final = "product_id"
 CONF_DEVICE_NAME: Final = "device_name"

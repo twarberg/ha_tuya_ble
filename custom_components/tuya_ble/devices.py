@@ -342,6 +342,7 @@ class TuyaBLEData:
     product: TuyaBLEProductInfo
     manager: HASSTuyaBLEDeviceManager
     coordinator: TuyaBLECoordinator
+    cover_tilt: bool = True
 
 
 @dataclass

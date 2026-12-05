@@ -31,6 +31,8 @@ from .const import (
     CONF_UUID,
     CONF_IDLE_DISCONNECT_DELAY,
     CONF_KEEP_CONNECTION,
+    CONF_COVER_TILT,
+    DEFAULT_COVER_TILT,
     DEFAULT_IDLE_DISCONNECT_DELAY,
     DEFAULT_KEEP_CONNECTION,
     DOMAIN,
@@ -219,6 +221,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         product_info,
         manager,
         coordinator,
+        entry.options.get(CONF_COVER_TILT, DEFAULT_COVER_TILT),
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -242,6 +245,8 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
         != data.device.keep_connection
         or entry.options.get(CONF_IDLE_DISCONNECT_DELAY, DEFAULT_IDLE_DISCONNECT_DELAY)
         != data.device.idle_disconnect_delay
+        or entry.options.get(CONF_COVER_TILT, DEFAULT_COVER_TILT)
+        != getattr(data, "cover_tilt", DEFAULT_COVER_TILT)
         or any(
             entry.options.get(key) != data.manager.data.get(key)
             for key in CREDENTIAL_OPTION_KEYS

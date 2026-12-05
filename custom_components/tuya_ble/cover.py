@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from datetime import datetime, timezone
 from enum import IntEnum
@@ -165,9 +165,16 @@ mapping: dict[str, TuyaBLECategoryCoverMapping] = {
 
 def get_mapping_by_device(device: TuyaBLEDevice) -> list[TuyaBLECategoryCoverMapping]:
     """For a given device, work out the category cover mapping"""
-    category = mapping.get(device.category)
+    return get_mapping_by_product(device.category, device.product_id)
+
+
+def get_mapping_by_product(
+    category_id: str | None, product_id: str | None
+) -> list[TuyaBLECategoryCoverMapping]:
+    """Cover mapping for a category and product ID."""
+    category = mapping.get(category_id)
     if category is not None and category.products is not None:
-        product_mapping = category.products.get(device.product_id)
+        product_mapping = category.products.get(product_id)
         if product_mapping is not None:
             return product_mapping
         if category.mapping is not None:
@@ -409,6 +416,8 @@ async def async_setup_entry(
     mappings = get_mapping_by_device(data.device)
     entities: list[TuyaBLECover] = []
     for mapping in mappings:
+        if not data.cover_tilt and mapping.cover_tilt_dp_id != 0:
+            mapping = replace(mapping, cover_tilt_dp_id=0)
         entities.append(
             TuyaBLECover(
                 hass,

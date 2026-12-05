@@ -840,7 +840,8 @@
                 "description": "保持连接：BLE 链路将保持永久打开状态（响应最快，占用适配器/代理上的一个活动连接槽位，电池供电设备耗电量更高）。关闭：按需连接并在空闲延迟后断开（每个命令有 1–3 秒延迟）。",
                 "data": {
                     "keep_connection": "保持 BLE 连接打开",
-                    "idle_disconnect_delay": "空闲断开延迟（秒）"
+                    "idle_disconnect_delay": "空闲断开延迟（秒）",
+                    "cover_tilt": "启用倾斜控制（支持倾斜的窗帘）"
                 }
             }
         }

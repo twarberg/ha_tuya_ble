@@ -70,12 +70,14 @@ from .const import (
     CONF_PRODUCT_NAME,
     CONF_IDLE_DISCONNECT_DELAY,
     CONF_KEEP_CONNECTION,
+    CONF_COVER_TILT,
     CONF_MOBILE_APP,
     CONF_SEC_KEY,
     CONF_STATUS_RANGE,
     CONF_UUID,
     DEFAULT_IDLE_DISCONNECT_DELAY,
     DEFAULT_KEEP_CONNECTION,
+    DEFAULT_COVER_TILT,
     DOMAIN,
 )
 from .devices import get_device_readable_name
@@ -379,9 +381,23 @@ def _validate_manual(
     return result
 
 
+def _has_cover_tilt(options: dict[str, Any]) -> bool:
+    """Whether the entry's device is a cover with a tilt datapoint."""
+    # Imported here: the cover platform pulls in Home Assistant's cover
+    # component, which the rest of the config flow does not need.
+    from .cover import get_mapping_by_product
+
+    return any(
+        cover.cover_tilt_dp_id != 0
+        for cover in get_mapping_by_product(
+            options.get(CONF_CATEGORY), options.get(CONF_PRODUCT_ID)
+        )
+    )
+
+
 def _settings_schema(defaults: dict[str, Any]) -> vol.Schema:
     """Schema for the connection policy."""
-    return vol.Schema(
+    schema = vol.Schema(
         {
             vol.Required(
                 CONF_KEEP_CONNECTION,
@@ -395,6 +411,16 @@ def _settings_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): vol.All(vol.Coerce(int), vol.Range(min=5, max=3600)),
         }
     )
+    if _has_cover_tilt(defaults):
+        schema = schema.extend(
+            {
+                vol.Required(
+                    CONF_COVER_TILT,
+                    default=defaults.get(CONF_COVER_TILT, DEFAULT_COVER_TILT),
+                ): bool,
+            }
+        )
+    return schema
 
 
 class TuyaBLEOptionsFlow(OptionsFlowWithConfigEntry):

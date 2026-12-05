@@ -840,7 +840,8 @@
                 "description": "Mantener conexión: el enlace BLE permanece abierto de forma permanente (respuesta más rápida, ocupa una ranura de conexión activa en el adaptador/proxy, mayor consumo de batería en dispositivos a pilas). Desactivado: conectar bajo demanda y desconectar tras el retraso por inactividad (latencia de 1–3 s por comando).",
                 "data": {
                     "keep_connection": "Mantener la conexión BLE abierta",
-                    "idle_disconnect_delay": "Tiempo de desconexión por inactividad (segundos)"
+                    "idle_disconnect_delay": "Tiempo de desconexión por inactividad (segundos)",
+                    "cover_tilt": "Activar el control de inclinación (cubiertas con inclinación)"
                 }
             }
         }
