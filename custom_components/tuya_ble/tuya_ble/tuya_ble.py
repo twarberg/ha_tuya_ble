@@ -916,7 +916,10 @@ class TuyaBLEDevice:
             await asyncio.sleep(0.01)
             if self._client and self._client.is_connected and self._is_paired:
                 return
-            attempts_count = CONNECT_ATTEMPTS
+            # establish_connection already retries for up to about a minute.
+            # On demand, nothing else needs the link, and every attempt holds
+            # global_connect_lock, blocking connects to all other devices.
+            attempts_count = CONNECT_ATTEMPTS if self._keep_connection else 1
             attempt = 0
             while True:
                 if self._stopped:
@@ -1079,7 +1082,10 @@ class TuyaBLEDevice:
             _LOGGER.error("%s: No client device", self.address)
 
         if not (self._client and self._client.is_connected and self._is_paired):
-            self._schedule_reconnect(self._next_backoff())
+            # On demand, the next command connects again; reconnecting in the
+            # background would only hold global_connect_lock for nothing.
+            if self._keep_connection:
+                self._schedule_reconnect(self._next_backoff())
             raise BleakNotFoundError()
 
     async def _start_notify_with_retry(self) -> bool:
