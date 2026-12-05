@@ -90,6 +90,9 @@ DEVICE_INFO_PAYLOAD_F4_PRODUCT_IDS = frozenset({"dappsdq4"})
 # dy4dh1q0: A-OK AM24 venetian blind motor.
 STATUS_ON_CONNECT_PRODUCT_IDS = frozenset({"dy4dh1q0"})
 
+# Products whose DP 71 carries a secret (unlock check value): never log its value.
+SENSITIVE_DP71_PRODUCT_IDS = frozenset({"dappsdq4", "y2yaegze"})
+
 
 # Devices that use legacy key derivation even when the cloud returns a sec_key.
 # This is independent of the FD50 payload quirk: mknd4lci uses standard framing.
@@ -101,9 +104,6 @@ STATUS_ON_CONNECT_PRODUCT_IDS = frozenset({"dy4dh1q0"})
 # v2-encrypted device-info request.
 # dy4dh1q0 (A-OK AM24 venetian blind motor) only pairs with the legacy key
 # derivation.
-# Products whose DP 71 carries a secret (unlock check value): never log its value.
-SENSITIVE_DP71_PRODUCT_IDS = frozenset({"dappsdq4", "y2yaegze"})
-
 LEGACY_KEY_DERIVATION_PRODUCT_IDS = frozenset(
     {
         "qcrilcpr",
