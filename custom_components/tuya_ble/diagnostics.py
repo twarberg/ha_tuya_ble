@@ -22,7 +22,7 @@ from .const import (
 )
 from .devices import TuyaBLEData
 
-SENSITIVE_DP71_PRODUCT_IDS = frozenset({"dappsdq4", "y2yaegze"})
+from .tuya_ble.tuya_ble import SENSITIVE_DP71_PRODUCT_IDS
 
 TO_REDACT = {
     CONF_ACCESS_ID,
