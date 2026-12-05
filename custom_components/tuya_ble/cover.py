@@ -32,6 +32,10 @@ _LOGGER = logging.getLogger(__name__)
 # How long to keep requesting the status after a move command, for mappings
 # that set status_poll_after_move.
 STATUS_POLL_AFTER_MOVE_WINDOW = 180
+# Seconds between the device acknowledging a move command and the first
+# status request. Asked any sooner, the motor reports its state from before
+# the move (stopped at the old position), which would end the poll early.
+STATUS_POLL_START_DELAY = 3
 
 
 async def _settle_sleep(seconds: float) -> None:
@@ -211,7 +215,7 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         self._mapping = mapping
         self._settle_task: asyncio.Task | None = None
 
-    def _start_settle_poll(self) -> None:
+    def _start_settle_poll(self, command: asyncio.Task | None) -> None:
         """Make sure the cover's final state reaches Home Assistant.
 
         Some motors (e.g. the A-OK AM24, product dy4dh1q0) only push
@@ -221,8 +225,9 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         connection, so the motor acknowledges the move but never reports
         that it stopped, and the cover stays at opening/closing.
 
-        Request the status right after the command; that both refreshes the
-        state and makes such motors report their own stop. As a fallback,
+        Request the status once the command has been sent and the motor has
+        had STATUS_POLL_START_DELAY seconds to start; that both refreshes
+        the state and makes such motors report their own stop. As a fallback,
         request it again every status_poll_after_move seconds while the
         cover still reports opening/closing, for up to
         STATUS_POLL_AFTER_MOVE_WINDOW seconds. Only mappings that set
@@ -235,7 +240,7 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         if interval <= 0:
             return
         self._settle_task = self._hass.async_create_background_task(
-            self._poll_until_settled(interval),
+            self._poll_until_settled(interval, command),
             f"tuya_ble cover status poll {self._device.address}",
         )
 
@@ -255,7 +260,14 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                 exc_info=True,
             )
 
-    async def _poll_until_settled(self, interval: int) -> None:
+    async def _poll_until_settled(
+        self, interval: int, command: asyncio.Task | None
+    ) -> None:
+        if command is not None:
+            # asyncio.wait, not await: cancelling the poll (a newer command)
+            # must not cancel the command itself.
+            await asyncio.wait({command})
+        await _settle_sleep(STATUS_POLL_START_DELAY)
         attempts = 1 + max(1, STATUS_POLL_AFTER_MOVE_WINDOW // interval)
         await self._request_status(1, attempts)
         for attempt in range(2, attempts + 1):
@@ -413,11 +425,13 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                     time_now=datetime.now(timezone.utc)
                 )
             )
-            self._update_cover_state_without_validation(state)
+            command = self._update_cover_state_without_validation(state)
             self._update_ha_state_for_cover_state(state)
-            self._start_settle_poll()
+            self._start_settle_poll(command)
 
-    def _update_cover_state_without_validation(self, state: TuyaCoverState) -> None:
+    def _update_cover_state_without_validation(
+        self, state: TuyaCoverState
+    ) -> asyncio.Task | None:
         if self._mapping.cover_state_dp_id != 0:
             device_state = self._to_device_state(state)
             datapoint = self._device.datapoints.get_or_create(
@@ -426,7 +440,10 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                 device_state.value,
             )
             if datapoint:
-                self._hass.create_task(datapoint.set_value(device_state.value))
+                return self._hass.async_create_task(
+                    datapoint.set_value(device_state.value)
+                )
+        return None
 
     async def _validate_data_update_from_device_and_reconnect_if_needed(
         self,
@@ -471,8 +488,9 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                 position,
             )
             if datapoint:
-                self._hass.create_task(datapoint.set_value(position))
-                self._start_settle_poll()
+                self._start_settle_poll(
+                    self._hass.async_create_task(datapoint.set_value(position))
+                )
 
 
 async def async_setup_entry(
