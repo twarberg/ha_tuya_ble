@@ -283,7 +283,9 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         target: int | None = None,
         before: int | None = None,
     ) -> None:
-        await self._wait_for_command_then_start_delay(command)
+        if not await self._wait_for_command_then_start_delay(command):
+            self._mark_not_moving("the command could not be sent")
+            return
         attempts = 1 + max(1, STATUS_POLL_AFTER_MOVE_WINDOW // interval)
         await self._request_status(1, attempts)
         if (
@@ -298,23 +300,55 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                 "%s: cover did not start moving, sending the command again",
                 self._device.name,
             )
-            await self._wait_for_command_then_start_delay(resend())
+            if not await self._wait_for_command_then_start_delay(resend()):
+                self._mark_not_moving("the command could not be sent again")
+                return
             await self._request_status(1, attempts)
         for attempt in range(2, attempts + 1):
             await _settle_sleep(interval)
             if not (self._attr_is_opening or self._attr_is_closing):
                 return
             await self._request_status(attempt, attempts)
+        await _settle_sleep(interval)
+        if self._attr_is_opening or self._attr_is_closing:
+            self._mark_not_moving("no stop was reported")
+
+    def _mark_not_moving(self, reason: str) -> None:
+        """Stop showing opening/closing when the move cannot be confirmed.
+
+        The open/close command already set the state datapoint locally, so
+        reset that too; otherwise the next coordinator update (e.g. on
+        disconnect) would show opening/closing again.
+        """
+        _LOGGER.warning(
+            "%s: %s, no longer showing the cover as moving",
+            self._device.name,
+            reason,
+        )
+        if self._mapping.cover_state_dp_id != 0:
+            datapoint = self._device.datapoints[self._mapping.cover_state_dp_id]
+            if datapoint and datapoint.value in (
+                TuyaCoverState.OPEN,
+                TuyaCoverState.CLOSE,
+            ):
+                datapoint._value = TuyaCoverState.STOP.value
+        self._attr_is_opening = False
+        self._attr_is_closing = False
+        self.async_write_ha_state()
 
     @staticmethod
     async def _wait_for_command_then_start_delay(
         command: asyncio.Task | None,
-    ) -> None:
+    ) -> bool:
+        """Wait for the command, then the start delay. False if it failed."""
         if command is not None:
             # asyncio.wait, not await: cancelling the poll (a newer command)
             # must not cancel the command itself.
             await asyncio.wait({command})
+            if command.cancelled() or command.exception() is not None:
+                return False
         await _settle_sleep(STATUS_POLL_START_DELAY)
+        return True
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop a pending status poll."""

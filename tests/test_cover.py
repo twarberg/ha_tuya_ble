@@ -458,3 +458,43 @@ async def test_cover_stop_before_first_status_cancels_resend(
     sent = [c.args[0] for c in device._send_datapoints.await_args_list]
     assert len(sent) == 2  # open, stop; no resend
     assert device.datapoints[1].value == 1
+
+
+async def test_cover_failed_command_does_not_stay_moving(hass: HomeAssistant) -> None:
+    """If the command cannot be sent, the cover stops showing opening/closing."""
+    from unittest.mock import patch
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 100)
+    device.datapoints._update_from_device(1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1)
+    entity._handle_coordinator_update()
+
+    device._send_datapoints.side_effect = OSError("no connection slot")
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_open_cover()
+        assert entity.is_opening is True
+        await entity._settle_task
+
+    assert entity.is_opening is False
+    device.update.assert_not_awaited()
+    # A later coordinator update must not bring "opening" back.
+    entity._handle_coordinator_update()
+    assert entity.is_opening is False
+
+
+async def test_cover_stops_showing_moving_when_no_stop_is_reported(
+    hass: HomeAssistant,
+) -> None:
+    """After the status window, a cover that never reported stopping is cleared."""
+    from unittest.mock import patch
+
+    entity, device = await _make_status_poll_cover(hass, 60)
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 80)
+    entity._handle_coordinator_update()
+
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_open_cover()
+        await entity._settle_task
+
+    assert device.update.await_count == 4  # 1 + 180 // 60
+    assert entity.is_opening is False
