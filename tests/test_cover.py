@@ -19,7 +19,7 @@ CONFIG = {
                 "id": "cover",
                 "platform": "cover",
                 "restore_on_reconnect": False,
-                "address": "12:23:44"
+                "address": "12:23:44",
             }
         ],
     }
@@ -30,7 +30,12 @@ async def test_cover(hass: HomeAssistant) -> None:
     from pytest_homeassistant_custom_component.common import MockConfigEntry
     from custom_components.tuya_ble.const import DOMAIN
     from custom_components.tuya_ble.cloud import HASSTuyaBLEDeviceManager
-    from custom_components.tuya_ble.devices import TuyaBLEDevice, TuyaBLEProductInfo, TuyaBLECoordinator, TuyaBLEData
+    from custom_components.tuya_ble.devices import (
+        TuyaBLEDevice,
+        TuyaBLEProductInfo,
+        TuyaBLECoordinator,
+        TuyaBLEData,
+    )
     from bleak.backends.device import BLEDevice
 
     entry = MockConfigEntry(
@@ -51,6 +56,7 @@ async def test_cover(hass: HomeAssistant) -> None:
 
     # Mock _send_datapoints to prevent actual BLE calls and exceptions
     device._send_datapoints = AsyncMock()
+    device.update = AsyncMock()
 
     hass.data.setdefault(DOMAIN, {})
     coordinator = TuyaBLECoordinator(hass, device)
@@ -74,9 +80,7 @@ async def test_cover(hass: HomeAssistant) -> None:
         cover_position_dp_id=3,
     )
 
-    entity = TuyaBLECover(
-        hass, coordinator, device, product_info, mapping
-    )
+    entity = TuyaBLECover(hass, coordinator, device, product_info, mapping)
     entity.async_write_ha_state = Mock()
 
     # Initial state
@@ -141,6 +145,7 @@ async def test_cover_inverted(hass: HomeAssistant) -> None:
     await device.initialize()
     product_info = TuyaBLEProductInfo("Curtain Robot")
     device._send_datapoints = AsyncMock()
+    device.update = AsyncMock()
 
     coordinator = TuyaBLECoordinator(hass, device)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = TuyaBLEData(
@@ -190,3 +195,118 @@ async def test_cover_inverted(hass: HomeAssistant) -> None:
     await entity.async_set_cover_position(position=70)
     await hass.async_block_till_done()
     assert device.datapoints[2].value == 70
+
+
+async def _make_status_poll_cover(hass: HomeAssistant, interval: int):
+    """Build a cover entity whose mapping polls status at the given interval."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from custom_components.tuya_ble.const import DOMAIN
+    from custom_components.tuya_ble.cloud import HASSTuyaBLEDeviceManager
+    from custom_components.tuya_ble.devices import (
+        TuyaBLEDevice,
+        TuyaBLEProductInfo,
+        TuyaBLECoordinator,
+        TuyaBLEData,
+    )
+    from bleak.backends.device import BLEDevice
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"devices": CONFIG, "address": DEVICE_ADDRESS},
+        title="Mock TuyaBLE",
+    )
+    entry.add_to_hass(hass)
+
+    ble_device = BLEDevice(name="bob", address="11:22:33", details="", rssi=-50)
+    manager = HASSTuyaBLEDeviceManager(hass, entry.options.copy())
+    device = TuyaBLEDevice(manager, ble_device)
+    await device.initialize()
+    product_info = TuyaBLEProductInfo("Venetian Blind Motor")
+    device._send_datapoints = AsyncMock()
+    device.update = AsyncMock()
+
+    coordinator = TuyaBLECoordinator(hass, device)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = TuyaBLEData(
+        title="Hello",
+        device=device,
+        manager=manager,
+        product=product_info,
+        coordinator=coordinator,
+    )
+
+    mapping = TuyaBLECoverMapping(
+        description=CoverEntityDescription(key="ble_venetian_blind_motor"),
+        cover_state_dp_id=1,
+        cover_position_set_dp=2,
+        cover_position_dp_id=3,
+        status_poll_after_move=interval,
+    )
+    entity = TuyaBLECover(hass, coordinator, device, product_info, mapping)
+    entity.async_write_ha_state = Mock()
+    coordinator._async_handle_connect()
+    return entity, device
+
+
+async def test_cover_status_poll_after_move(hass: HomeAssistant) -> None:
+    """A motor that never reports stopping is polled until it has settled."""
+    from unittest.mock import patch
+
+    entity, device = await _make_status_poll_cover(hass, 5)
+
+    # Closed-ish: device position 80 -> HA position 20
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 80)
+    entity._handle_coordinator_update()
+    assert entity.current_cover_position == 20
+
+    calls = 0
+
+    async def fake_update() -> None:
+        # Immediate request: still moving. Next one: fully open.
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            device.datapoints._update_from_device(
+                3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 0
+            )
+            entity._handle_coordinator_update()
+
+    device.update.side_effect = fake_update
+    sleep = AsyncMock()
+    with patch("custom_components.tuya_ble.cover._settle_sleep", sleep):
+        await entity.async_open_cover()
+        await entity._settle_task
+
+    assert entity.current_cover_position == 100
+    assert entity.is_opening is False
+    assert device.update.await_count == 2
+    sleep.assert_awaited_with(5)
+
+
+async def test_cover_status_poll_after_move_disabled(hass: HomeAssistant) -> None:
+    """Mappings without status_poll_after_move are not polled."""
+    entity, device = await _make_status_poll_cover(hass, 0)
+    await entity.async_close_cover()
+    await hass.async_block_till_done()
+    assert entity._settle_task is None
+    device.update.assert_not_awaited()
+
+
+async def test_cover_status_poll_restarts_on_new_command(hass: HomeAssistant) -> None:
+    """A new command cancels the poll for the previous one."""
+    from unittest.mock import patch
+    import asyncio
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    never = asyncio.Event()
+
+    async def block(_seconds: float) -> None:
+        await never.wait()
+
+    with patch("custom_components.tuya_ble.cover._settle_sleep", block):
+        await entity.async_open_cover()
+        first = entity._settle_task
+        await entity.async_stop_cover()
+        await asyncio.sleep(0)
+        assert first.cancelled() or first.done()
+        assert entity._settle_task is not first
+        entity._settle_task.cancel()

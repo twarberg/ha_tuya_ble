@@ -29,6 +29,15 @@ from .tuya_ble import TuyaBLEDataPointType, TuyaBLEDevice
 
 _LOGGER = logging.getLogger(__name__)
 
+# How long to keep requesting the status after a move command, for mappings
+# that set status_poll_after_move.
+STATUS_POLL_AFTER_MOVE_WINDOW = 180
+
+
+async def _settle_sleep(seconds: float) -> None:
+    """Sleep between status requests (patched in tests)."""
+    await asyncio.sleep(seconds)
+
 
 class TuyaCoverState(IntEnum):
     """State of cover"""
@@ -57,6 +66,10 @@ class TuyaBLECoverMapping:
     # Swap open/close commands, position and reported direction for motors
     # that use the opposite convention.
     cover_inverted: bool = False
+    # Seconds between status requests after a move command, until the cover
+    # reports it has stopped (0 = off). For motors that only push datapoint
+    # reports on a connection where the status has been requested.
+    status_poll_after_move: int = 0
 
 
 @dataclass
@@ -148,6 +161,7 @@ mapping: dict[str, TuyaBLECategoryCoverMapping] = {
                     cover_position_set_dp=2,
                     cover_position_dp_id=3,
                     cover_tilt_dp_id=101,
+                    status_poll_after_move=20,
                 )
             ],
             "ousymtkt": [
@@ -195,6 +209,66 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
     ) -> None:
         super().__init__(hass, coordinator, device, product, mapping.description)
         self._mapping = mapping
+        self._settle_task: asyncio.Task | None = None
+
+    def _start_settle_poll(self) -> None:
+        """Make sure the cover's final state reaches Home Assistant.
+
+        Some motors (e.g. the A-OK AM24, product dy4dh1q0) only push
+        datapoint reports on a connection where the device status has been
+        requested. The status is requested at setup, but not after an
+        on-demand (keep_connection off) reconnect or a dropped permanent
+        connection, so the motor acknowledges the move but never reports
+        that it stopped, and the cover stays at opening/closing.
+
+        Request the status right after the command; that both refreshes the
+        state and makes such motors report their own stop. As a fallback,
+        request it again every status_poll_after_move seconds while the
+        cover still reports opening/closing, for up to
+        STATUS_POLL_AFTER_MOVE_WINDOW seconds. Only mappings that set
+        status_poll_after_move get this.
+        """
+        if self._settle_task and not self._settle_task.done():
+            self._settle_task.cancel()
+        self._settle_task = None
+        interval = self._mapping.status_poll_after_move
+        if interval <= 0:
+            return
+        self._settle_task = self._hass.async_create_background_task(
+            self._poll_until_settled(interval),
+            f"tuya_ble cover status poll {self._device.address}",
+        )
+
+    async def _request_status(self, attempt: int, attempts: int) -> None:
+        _LOGGER.debug(
+            "%s: requesting status after move (%d of %d)",
+            self._device.name,
+            attempt,
+            attempts,
+        )
+        try:
+            await self._device.update()
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "%s: status request after move failed",
+                self._device.name,
+                exc_info=True,
+            )
+
+    async def _poll_until_settled(self, interval: int) -> None:
+        attempts = 1 + max(1, STATUS_POLL_AFTER_MOVE_WINDOW // interval)
+        await self._request_status(1, attempts)
+        for attempt in range(2, attempts + 1):
+            await _settle_sleep(interval)
+            if not (self._attr_is_opening or self._attr_is_closing):
+                return
+            await self._request_status(attempt, attempts)
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop a pending status poll."""
+        if self._settle_task and not self._settle_task.done():
+            self._settle_task.cancel()
+        await super().async_will_remove_from_hass()
 
     def _to_ha_position(self, raw: Any) -> int:
         """Device position -> HA position (0 = closed, 100 = open)."""
@@ -341,6 +415,7 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
             )
             self._update_cover_state_without_validation(state)
             self._update_ha_state_for_cover_state(state)
+            self._start_settle_poll()
 
     def _update_cover_state_without_validation(self, state: TuyaCoverState) -> None:
         if self._mapping.cover_state_dp_id != 0:
@@ -397,6 +472,7 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
             )
             if datapoint:
                 self._hass.create_task(datapoint.set_value(position))
+                self._start_settle_poll()
 
 
 async def async_setup_entry(
