@@ -160,7 +160,6 @@ mapping: dict[str, TuyaBLECategoryCoverMapping] = {
                     cover_state_dp_id=1,
                     cover_position_set_dp=2,
                     cover_position_dp_id=3,
-                    cover_tilt_dp_id=101,
                     status_poll_after_move=20,
                 )
             ],
