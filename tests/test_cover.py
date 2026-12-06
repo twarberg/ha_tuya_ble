@@ -498,3 +498,47 @@ async def test_cover_stops_showing_moving_when_no_stop_is_reported(
 
     assert device.update.await_count == 4  # 1 + 180 // 60
     assert entity.is_opening is False
+
+
+async def test_cover_keeps_direction_until_command_is_sent(
+    hass: HomeAssistant,
+) -> None:
+    """A "stopped" report that arrives before the command is sent (e.g. the
+    status reply on connect) does not show a closing cover as open."""
+    from unittest.mock import patch
+    import asyncio
+
+    entity, device = await _make_status_poll_cover(hass, 20)
+    device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 0)
+    entity._handle_coordinator_update()
+    assert entity.current_cover_position == 100
+
+    command_sent = asyncio.Event()
+
+    async def slow_send(*_args, **_kwargs) -> None:
+        await command_sent.wait()
+
+    device._send_datapoints.side_effect = slow_send
+    with patch("custom_components.tuya_ble.cover._settle_sleep", AsyncMock()):
+        await entity.async_close_cover()
+        await asyncio.sleep(0)
+        assert entity.is_closing is True
+
+        # Status reply on connect, before the close goes out: stopped, open.
+        device.datapoints._update_from_device(1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1)
+        entity._handle_coordinator_update()
+        assert entity.is_closing is True
+
+        command_sent.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        # Once sent, device reports are shown as they are again.
+        device.datapoints._update_from_device(1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 2)
+        entity._handle_coordinator_update()
+        assert entity.is_closing is True
+        device.datapoints._update_from_device(3, 0, 0, TuyaBLEDataPointType.DT_VALUE, 100)
+        device.datapoints._update_from_device(1, 0, 0, TuyaBLEDataPointType.DT_ENUM, 1)
+        entity._handle_coordinator_update()
+        assert entity.is_closing is False
+        assert entity.is_closed is True
+        entity._settle_task.cancel()

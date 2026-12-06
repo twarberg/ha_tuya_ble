@@ -215,6 +215,9 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
         super().__init__(hass, coordinator, device, product, mapping.description)
         self._mapping = mapping
         self._settle_task: asyncio.Task | None = None
+        # Open/close command not yet sent, and the direction it moves in.
+        self._pending_command: asyncio.Task | None = None
+        self._pending_state: TuyaCoverState | None = None
 
     def _start_settle_poll(
         self,
@@ -439,6 +442,7 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
                     (int(datapoint.value) - 1) / 9 * 100
                 )
 
+        self._apply_pending_command()
         self.async_write_ha_state()
 
     async def async_open_cover_tilt(self, **kwargs: Any) -> None:
@@ -504,12 +508,45 @@ class TuyaBLECover(TuyaBLEEntity, CoverEntity):
 
             def resend() -> asyncio.Task | None:
                 task = self._update_cover_state_without_validation(state)
+                self._set_pending_command(task, state)
                 self._update_ha_state_for_cover_state(state)
                 return task
 
             command = self._update_cover_state_without_validation(state)
+            self._set_pending_command(command, state)
             self._update_ha_state_for_cover_state(state)
             self._start_settle_poll(command, resend, target)
+
+    def _set_pending_command(
+        self, command: asyncio.Task | None, state: TuyaCoverState
+    ) -> None:
+        """Remember an open/close command until it has been sent.
+
+        Connecting can make the device report its current state (e.g. the
+        status reply some motors need on connect) before the command goes
+        out. That report says "stopped", which is true but would briefly
+        show a closing cover as open; keep the commanded direction instead.
+        """
+        if state in (TuyaCoverState.OPEN, TuyaCoverState.CLOSE):
+            self._pending_command = command
+            self._pending_state = state
+        else:
+            self._pending_command = None
+            self._pending_state = None
+
+    def _apply_pending_command(self) -> None:
+        """Show the direction of an open/close command not sent yet."""
+        if self._pending_command is None or self._pending_command.done():
+            self._pending_command = None
+            self._pending_state = None
+            return
+        position = self._attr_current_cover_position
+        self._attr_is_opening = (
+            self._pending_state == TuyaCoverState.OPEN and position != 100
+        )
+        self._attr_is_closing = (
+            self._pending_state == TuyaCoverState.CLOSE and position != 0
+        )
 
     def _update_cover_state_without_validation(
         self, state: TuyaCoverState
